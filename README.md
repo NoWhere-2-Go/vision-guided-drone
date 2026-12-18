@@ -2,7 +2,7 @@
 
 A ROS 2 node that will detect a marker, track it and land on it. PX4 v1.17 runs its real flight code in Gazebo Harmonic, with ROS 2 Jazzy, all inside Docker.
 
-**Status:** the node reads the drone's altitude from PX4. Vision and landing are not built yet; see [PLAN.md](PLAN.md).
+**Status:** the node reads the drone's altitude from PX4
 
 ## Requirements
 
