@@ -1,0 +1,11 @@
+services:
+  sim:
+    build: ./docker
+    image: vision-drone-sim
+    container_name: vision-drone-sim
+    init: true
+    shm_size: 512m
+    ports:
+      - "127.0.0.1:6080:6080"   # noVNC (no password, so local only)
+    volumes:
+      - ./ros2_ws:/ws
