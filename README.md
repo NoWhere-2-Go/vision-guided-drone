@@ -80,6 +80,25 @@ The mission logic has tests that need no simulator:
 cd /ws/src/vision_landing && python3 -m pytest test
 ```
 
+## Camera
+
+The simulated camera is a Gazebo topic. This bridges it into ROS 2 (run it after the simulator is up, in its own terminal):
+
+```bash
+ros2 launch vision_landing camera.launch.py
+```
+
+| ROS topic | Type |
+|---|---|
+| `/camera/image_raw` | `sensor_msgs/Image`, 640x480 `rgb8`, frame `camera_link`, reliable |
+| `/camera/camera_info` | `sensor_msgs/CameraInfo`, focal length about 270 px, centre (320, 240) |
+
+The camera makes 20 frames per second of simulated time. Real time depends on simulation speed (about 16 per second at 0.8x). A Python subscriber that decodes every frame keeps up with about 10 per second, so process the newest frame and drop the rest.
+
+To watch the feed, add `view:=true` and open http://localhost:6080/vnc.html. Start only one bridge: each extra one publishes duplicate frames.
+
+The bridge's topic names are in `config/camera_bridge.yaml`; it is set up for the `aruco` world and the `x500_mono_cam_down` drone.
+
 ## Gazebo window
 
 The simulator runs without a window by default, which is faster. To see it, start it like this and open http://localhost:6080/vnc.html:

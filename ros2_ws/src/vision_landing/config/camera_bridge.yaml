@@ -1,0 +1,13 @@
+# Gazebo -> ROS 2 camera bridge for the x500_mono_cam_down model in the aruco world.
+# Used by launch/camera.launch.py. Find other names with `gz topic -l`.
+- ros_topic_name: /camera/image_raw
+  gz_topic_name: /world/aruco/model/x500_mono_cam_down_0/link/camera_link/sensor/imager/image
+  ros_type_name: sensor_msgs/msg/Image
+  gz_type_name: gz.msgs.Image
+  direction: GZ_TO_ROS
+
+- ros_topic_name: /camera/camera_info
+  gz_topic_name: /world/aruco/model/x500_mono_cam_down_0/link/camera_link/sensor/imager/camera_info
+  ros_type_name: sensor_msgs/msg/CameraInfo
+  gz_type_name: gz.msgs.CameraInfo
+  direction: GZ_TO_ROS
