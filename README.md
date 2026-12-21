@@ -2,7 +2,7 @@
 
 A ROS 2 node that will detect a marker, track it and land on it. PX4 v1.17 runs its real flight code in Gazebo Harmonic, with ROS 2 Jazzy, all inside Docker.
 
-**Status:** the node reads the drone's altitude from PX4. Vision and landing are not built yet; see [PLAN.md](PLAN.md).
+**Status:** the node flies a scripted mission by itself (arm, take off, fly to a point, land). Vision is not built yet; see [PLAN.md](PLAN.md).
 
 ## Requirements
 
@@ -49,18 +49,36 @@ source install/setup.bash
 ros2 run vision_landing landing_node
 ```
 
-It prints the altitude once a second.
+The node arms the drone, climbs to 5 m, flies 5 m north, lands, and exits (about 35 s). Each run starts from wherever the last one landed, so you can run it again straight away.
 
-## Try a flight
+Change the mission with parameters:
 
-At the `pxh>` prompt in terminal 1:
+```bash
+ros2 run vision_landing landing_node --ros-args -p takeoff_altitude:=3.0 -p goto_north:=2.0 -p goto_east:=-4.0
+```
+
+Offsets are in metres, relative to where the drone starts.
+
+### Failsafe
+
+If the node dies mid-flight, PX4 notices within about 2 s and flies the drone home and lands it. Try it with `Ctrl+C` while it is in the air.
+
+### Manual flight
+
+Without the node, type at the `pxh>` prompt in terminal 1:
 
 ```
 commander takeoff
 commander land
 ```
 
-The altitude in terminal 3 rises and falls with the drone.
+### Unit tests
+
+The mission logic has tests that need no simulator:
+
+```bash
+cd /ws/src/vision_landing && python3 -m pytest test
+```
 
 ## Gazebo window
 
@@ -104,6 +122,10 @@ These copies are only for the editor. Code still runs in the container.
 | `service "sim" is not running` | `docker compose up -d` |
 | `Timed out waiting for Gazebo world` | Run `GZ_VERBOSE=3 start-sim.sh` and read the output above the error |
 | Node stays on `Waiting for PX4 position...` | Check that both the simulator and the agent are running |
+| `Mission failed: could not arm in offboard mode` | Start the simulator first and wait for `home set`, then the agent, then the node |
+| Simulation feels very slow | Check the real-time factor: `gz topic -e -t /stats -n 1` (look at `real_time_factor`; it should be near 1) |
+
+`start-sim.sh` shrinks the simulated camera to 640x480 at 20 Hz. The stock 1280x960 at 30 Hz slows the simulation to about 0.07x real time without a GPU. Override with `CAM_WIDTH`, `CAM_HEIGHT` and `CAM_RATE`.
 
 `start-sim.sh` also turns off PX4's requirement for a ground station before arming. This is for the simulator only.
 
