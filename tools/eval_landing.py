@@ -82,10 +82,12 @@ def report(path):
     for r in rows:
         r['t'], r['north'], r['east'], r['height'] = (
             float(r['t']), float(r['north']), float(r['east']), float(r['height']))
-    # A run starts when landing_node starts streaming (engage) and ends when it stops.
+    # A run starts when landing_node starts flying (engage, or takeoff if the short
+    # engage state wasn't sampled) after being idle or finished.
+    idle = ('none', 'wait_position', 'done', 'failed')
     runs, current = [], None
     for prev, r in zip([None] + rows, rows):
-        if r['state'] == 'engage' and (prev is None or prev['state'] != 'engage'):
+        if r['state'] in ('engage', 'takeoff') and (prev is None or prev['state'] in idle):
             current = []
             runs.append(current)
         if current is not None:

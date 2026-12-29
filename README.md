@@ -2,7 +2,7 @@
 
 A ROS 2 node that will detect a marker, track it and land on it. PX4 v1.17 runs its real flight code in Gazebo Harmonic, with ROS 2 Jazzy, all inside Docker.
 
-**Status:** the drone flies a scripted mission by itself, and a second node finds the marker in the camera image and places it in the world. Tracking and landing on it are not built yet.
+**Status:** the drone finds the marker, holds over it, and lands on it (10 of 10 test landings within 3 cm of the centre). Landing on a moving target is next.
 
 ## Requirements
 
@@ -81,7 +81,7 @@ commander land
 
 ### Unit tests
 
-The mission logic, detector and frame transforms have tests that need no simulator:
+The mission logic, vision control, filter, detector and frame transforms have tests that need no simulator:
 
 ```bash
 cd /ws/src/vision_landing && python3 -m pytest test
@@ -143,6 +143,47 @@ python3 tools/analyze_marker.py out.csv gz.txt --by-height    # or --decompose f
 ```
 
 `tools/` is not mounted in the container, so copy it in first: `docker compose cp tools sim:/`.
+
+## Landing on the marker
+
+With the simulator, the agent and `ros2 launch vision_landing detect.launch.py` running:
+
+```bash
+ros2 run vision_landing landing_node --ros-args -p mode:=land -p use_sim_time:=true -p goto_north:=2 -p goto_east:=1
+```
+
+The drone takes off, flies to the goto point, looks for the marker, centres over it, comes down while staying centred, and touches down on it. `mode:=track` holds over the marker for `track_seconds` instead, then lands in place.
+
+Always pass `use_sim_time:=true` in these modes. PX4's timestamps are not simulation time when they reach ROS (the DDS agent shifts them onto the real clock in jumps of seconds), so the node times everything on Gazebo's clock, which `camera.launch.py` bridges on `/clock`.
+
+| Parameter       | Default    | Meaning                                                       |
+| --------------- | ---------- | ------------------------------------------------------------- |
+| `mode`          | `waypoint` | `waypoint` (fly and land), `track` or `land`                  |
+| `track_seconds` | 30         | how long to hold over the marker in track mode                |
+| `max_speed_xy`  | 1.5        | horizontal speed limit while steering to the marker, m/s      |
+| `descent_speed` | 0.6        | fastest descent over the marker, m/s (slower near the ground) |
+
+How it lands:
+
+| State    | What it does                                                                                     |
+| -------- | ------------------------------------------------------------------------------------------------ |
+| search   | holds; if no marker for 15 s, climbs 2 m and looks again (up to 9 m), then lands in place        |
+| approach | steers towards the marker by velocity, holding altitude                                          |
+| descend  | comes down only while centred: within 8% of the height, between 10 and 40 cm                     |
+| final    | below 0.8 m the marker overfills the camera, so it goes straight down to the last known position |
+| lost     | marker unseen for 1 s: holds; if it's gone for 2 s, climbs back up and searches                  |
+
+Touchdown is when it is still asking to descend but has stopped moving, close to the marker's height. It then disarms.
+
+`/landing/state` publishes the current state.
+
+### Scoring it against ground truth
+
+```bash
+python3 tools/eval_landing.py out.csv 600      # while flying; reports when time is up
+```
+
+It records where Gazebo says the drone really is, labelled with the controller's state, and reports per run: how well it held in track mode, and how far from the marker centre it touched down.
 
 ## Gazebo window
 
