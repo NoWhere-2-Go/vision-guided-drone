@@ -2,7 +2,7 @@
 
 A ROS 2 node that will detect a marker, track it and land on it. PX4 v1.17 runs its real flight code in Gazebo Harmonic, with ROS 2 Jazzy, all inside Docker.
 
-**Status:** the drone flies a scripted mission by itself, and a second node finds the marker in the camera image and places it in the world. Tracking and landing on it are not built yet; see [PLAN.md](PLAN.md).
+**Status:** the drone flies a scripted mission by itself, and a second node finds the marker in the camera image and places it in the world. Tracking and landing on it are not built yet.
 
 ## Requirements
 
@@ -201,5 +201,4 @@ docker/                 image and startup scripts
 ros2_ws/src/            ROS 2 packages
   vision_landing/       mission node, marker detection, frame transforms
 tools/                  scripts for checking detection against Gazebo's ground truth
-PLAN.md                 checkpoints
 ```
