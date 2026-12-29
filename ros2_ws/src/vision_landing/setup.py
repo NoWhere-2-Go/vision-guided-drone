@@ -17,6 +17,7 @@ setup(
     entry_points={
         'console_scripts': [
             'landing_node = vision_landing.landing_node:main',
+            'marker_node = vision_landing.marker_node:main',
         ],
     },
 )

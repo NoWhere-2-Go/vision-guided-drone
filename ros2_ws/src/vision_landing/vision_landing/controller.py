@@ -33,18 +33,22 @@ class Telemetry:
 class Output:
     """What to send this cycle. setpoint is (x, y, z, yaw), or None to send nothing."""
     setpoint: tuple = None
-    commands: list = field(default_factory=list)  # 'offboard', 'arm', 'land'
+    commands: list = field(default_factory=list)  # 'offboard', 'arm', 'land', 'disarm'
 
 
 class MissionController:
     def __init__(self, takeoff_altitude=5.0, goto_north=5.0, goto_east=0.0,
                  tolerance=0.3, hold_seconds=2.0, engage_cycles=10,
                  command_period=1.0, engage_timeout=20.0, stage_timeout=60.0,
-                 land_timeout=150.0, ground_tolerance=0.15):
+                 land_timeout=150.0, ground_tolerance=0.15, goto_yaw=0.0,
+                 hover_seconds=None):
         self.takeoff_altitude = takeoff_altitude
         self.goto_offset = (goto_north, goto_east)
+        self.goto_yaw = goto_yaw  # radians, added to the starting heading at the goto point
         self.tolerance = tolerance
         self.hold_seconds = hold_seconds
+        # How long to stay at the goto point before landing (default: hold_seconds).
+        self.hover_seconds = hold_seconds if hover_seconds is None else hover_seconds
         self.engage_cycles = engage_cycles
         self.command_period = command_period
         self.engage_timeout = engage_timeout
@@ -63,15 +67,24 @@ class MissionController:
         self._stage_start = 0.0
         self._reached_since = None
         self._on_ground_since = None
+        self._disarm_repeats = 0
         self._last_command = -math.inf
 
     @property
     def finished(self):
         return self.state in (State.DONE, State.FAILED)
 
+    @property
+    def settled(self):
+        """Finished, and nothing more left to send."""
+        return self.finished and self._disarm_repeats == 0
+
     def step(self, t, tel):
         """Advance one cycle at time t (seconds). Returns what to send."""
         if self.finished:
+            if self._disarm_repeats > 0:
+                self._disarm_repeats -= 1
+                return Output(commands=['disarm'])
             return Output()
 
         if self.state is State.WAIT_POSITION:
@@ -92,9 +105,10 @@ class MissionController:
         if self.state is State.ENGAGE:
             return self._engage(t, tel)
         if self.state is State.TAKEOFF:
-            return self._fly(t, tel, self._target(0.0, 0.0), State.GOTO)
+            return self._fly(t, tel, self._target(0.0, 0.0), State.GOTO, self.hold_seconds)
         if self.state is State.GOTO:
-            return self._fly(t, tel, self._target(*self.goto_offset), State.LAND)
+            return self._fly(t, tel, self._target(*self.goto_offset, yaw=self.goto_yaw),
+                             State.LAND, self.hover_seconds)
         return self._land(t, tel)
 
     # -- states ---------------------------------------------------------
@@ -113,13 +127,13 @@ class MissionController:
             out.commands = ['offboard', 'arm']
         return out
 
-    def _fly(self, t, tel, target, next_state):
+    def _fly(self, t, tel, target, next_state, hold):
         out = Output(setpoint=target)
         distance = math.dist((tel.x, tel.y, tel.z), target[:3])
         if distance < self.tolerance:
             if self._reached_since is None:
                 self._reached_since = t
-            if t - self._reached_since >= self.hold_seconds:
+            if t - self._reached_since >= hold:
                 self._enter(next_state, t)
                 if next_state is State.LAND:
                     self._last_command = t
@@ -144,10 +158,16 @@ class MissionController:
                         and t - self._on_ground_since >= self.hold_seconds)
         if (tel.landed and not tel.armed) or touched_down:
             self._enter(State.DONE, t)
-            return Output()
+            if not tel.armed:
+                return Output()
+            # PX4 can take minutes to notice the landing and disarm, and that late
+            # disarm would hit the next takeoff. We know we're down, so say so
+            # (forced, because PX4 refuses a plain disarm until it has noticed).
+            self._disarm_repeats = 9  # sent a few times: the link is best-effort
+            return Output(commands=['disarm'])
         if t - self._stage_start > self.land_timeout:
             return self._fail('landing timed out')
-        out = Output(setpoint=self._target(*self.goto_offset))
+        out = Output(setpoint=self._target(*self.goto_offset, yaw=self.goto_yaw))
         # Keep asking until PX4 has left offboard, so a dropped command can't strand us.
         if tel.offboard and self._command_due(t):
             out.commands = ['land']
@@ -155,9 +175,9 @@ class MissionController:
 
     # -- helpers --------------------------------------------------------
 
-    def _target(self, north, east):
+    def _target(self, north, east, yaw=0.0):
         hx, hy, hz = self._home
-        return (hx + north, hy + east, hz - self.takeoff_altitude, self._yaw)
+        return (hx + north, hy + east, hz - self.takeoff_altitude, self._yaw + yaw)
 
     def _hold_on_ground(self):
         hx, hy, hz = self._home

@@ -25,6 +25,8 @@ class FakeDrone:
             elif command == 'land':
                 self.tel.offboard = False
                 self.landing = True
+            elif command == 'disarm':
+                self.tel.armed = False
 
     def move(self):
         t = self.tel
@@ -150,7 +152,7 @@ def test_touchdown_counts_even_if_px4_never_reports_landed():
     controller = MissionController()
     run(controller, drone, seconds=300.0)
     assert controller.state is State.DONE
-    assert drone.tel.armed  # PX4 hadn't disarmed; we finished on height alone
+    assert not drone.tel.landed  # PX4 never said landed; we finished on height alone
 
 
 def test_brief_touch_of_the_ground_is_not_touchdown():
@@ -166,3 +168,30 @@ def test_brief_touch_of_the_ground_is_not_touchdown():
     drone.tel.z = -0.02
     controller.step(103.0, drone.tel)
     assert controller.state is State.LAND
+
+
+def test_disarms_after_a_touchdown_px4_has_not_noticed_yet():
+    class NeverReportsLanded(FakeDrone):
+        def move(self):
+            was_armed = self.tel.armed
+            super().move()
+            self.tel.landed = False
+            self.tel.armed = was_armed
+
+    drone = NeverReportsLanded()
+    controller = MissionController()
+    run(controller, drone, seconds=300.0)
+    assert controller.state is State.DONE and not controller.settled
+    sent = []
+    for i in range(20):
+        sent += controller.step(1000.0 + i, drone.tel).commands
+    assert sent.count('disarm') >= 5
+    assert controller.settled
+
+
+def test_no_disarm_command_if_px4_already_disarmed():
+    drone = FakeDrone()
+    controller = MissionController()
+    run(controller, drone)
+    assert controller.state is State.DONE and controller.settled
+    assert controller.step(1000.0, drone.tel).commands == []

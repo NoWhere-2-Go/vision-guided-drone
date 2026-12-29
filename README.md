@@ -2,7 +2,7 @@
 
 A ROS 2 node that will detect a marker, track it and land on it. PX4 v1.17 runs its real flight code in Gazebo Harmonic, with ROS 2 Jazzy, all inside Docker.
 
-**Status:** the node flies a scripted mission by itself (arm, take off, fly to a point, land). Vision is not built yet; see [PLAN.md](PLAN.md).
+**Status:** the drone flies a scripted mission by itself, and a second node finds the marker in the camera image and places it in the world. Tracking and landing on it are not built yet; see [PLAN.md](PLAN.md).
 
 ## Requirements
 
@@ -57,7 +57,14 @@ Change the mission with parameters:
 ros2 run vision_landing landing_node --ros-args -p takeoff_altitude:=3.0 -p goto_north:=2.0 -p goto_east:=-4.0
 ```
 
-Offsets are in metres, relative to where the drone starts.
+| Parameter | Default | Meaning |
+|---|---|---|
+| `takeoff_altitude` | 5.0 | metres above the start |
+| `goto_north`, `goto_east` | 5.0, 0.0 | offset from the start, metres |
+| `goto_yaw_deg` | 0.0 | turn this much (degrees) at the goto point |
+| `hover_seconds` | 2.0 | how long to stay at the goto point before landing |
+
+When it sees the drone is on the ground it also disarms it. Without that, PX4's own landing detection can take minutes and then disarm the *next* flight in the middle of its takeoff.
 
 ### Failsafe
 
@@ -74,7 +81,7 @@ commander land
 
 ### Unit tests
 
-The mission logic has tests that need no simulator:
+The mission logic, detector and frame transforms have tests that need no simulator:
 
 ```bash
 cd /ws/src/vision_landing && python3 -m pytest test
@@ -98,6 +105,44 @@ The camera makes 20 frames per second of simulated time. Real time depends on si
 To watch the feed, add `view:=true` and open http://localhost:6080/vnc.html. Start only one bridge: each extra one publishes duplicate frames.
 
 The bridge's topic names are in `config/camera_bridge.yaml`; it is set up for the `aruco` world and the `x500_mono_cam_down` drone.
+
+## Marker detection
+
+With the simulator and agent running:
+
+```bash
+ros2 launch vision_landing detect.launch.py     # camera bridge + marker_node
+```
+
+`marker_node` looks for ArUco `DICT_4X4_50` id 0, 0.5 m wide (the marker in the `aruco` world). It publishes:
+
+| Topic | Type | Meaning |
+|---|---|---|
+| `/marker/pose_camera` | `PoseStamped` | marker in the camera frame (x right, y down, z forward), metres |
+| `/marker/position_ned` | `PointStamped` | marker in PX4's local NED frame (x north, y east, z down) |
+| `/marker/debug_image` | `Image` | annotated frame; only produced while something subscribes |
+
+Parameters: `marker_size` (0.5), `marker_id` (0), `dictionary` (`DICT_4X4_50`).
+
+Accuracy, measured against Gazebo's own poses (see [tools/](tools/)):
+
+| Camera height | Frames with marker found | Range error (spread) | Sideways error (spread) |
+|---|---|---|---|
+| up to 7 m | about 100% | 1 cm at 1 m, 6 cm at 5 m, 8 cm at 7 m | about 1 cm |
+| 7 to 8 m | 93% | 12 cm | 1 cm |
+| 8 to 10 m | 56% | 14 cm | 1 cm |
+
+Range is the weak direction: the further away, the fewer pixels the marker covers. At a given height, the world position also inherits PX4's own errors, mainly its heading (a few degrees off Gazebo's) and its height, which drifted by up to 28 cm in 20 s. With Gazebo's true attitude and position the marker lands within about 5 cm of where it really is, through headings from 18 to 178 degrees and tilts up to 23 degrees.
+
+### Checking it against ground truth
+
+```bash
+python3 tools/record_marker.py out.csv 120          # in the container, with detection running
+gz topic -e -t /world/aruco/dynamic_pose/info > gz.txt   # at the same time (use the system gz)
+python3 tools/analyze_marker.py out.csv gz.txt --by-height    # or --decompose for a moving flight
+```
+
+`tools/` is not mounted in the container, so copy it in first: `docker compose cp tools sim:/`.
 
 ## Gazebo window
 
@@ -154,6 +199,7 @@ These copies are only for the editor. Code still runs in the container.
 compose.yaml            container definition
 docker/                 image and startup scripts
 ros2_ws/src/            ROS 2 packages
-  vision_landing/       the landing node
+  vision_landing/       mission node, marker detection, frame transforms
+tools/                  scripts for checking detection against Gazebo's ground truth
 PLAN.md                 checkpoints
 ```

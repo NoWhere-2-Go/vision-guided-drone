@@ -10,25 +10,10 @@ from px4_msgs.msg import (OffboardControlMode, TrajectorySetpoint, VehicleComman
                           VehicleLandDetected, VehicleLocalPosition, VehicleStatus)
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
-from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 
 from vision_landing.controller import MissionController, State, Telemetry
+from vision_landing.qos import PX4_QOS, STATE_QOS
 
-# PX4 publishes best-effort; the default (reliable) subscriber receives nothing.
-PX4_QOS = QoSProfile(
-    reliability=ReliabilityPolicy.BEST_EFFORT,
-    durability=DurabilityPolicy.TRANSIENT_LOCAL,
-    history=HistoryPolicy.KEEP_LAST,
-    depth=1,
-)
-# For reading PX4 state: volatile, so a restarted node never sees a stale message
-# the DDS agent kept from a previous flight. PX4 republishes these continuously.
-STATE_QOS = QoSProfile(
-    reliability=ReliabilityPolicy.BEST_EFFORT,
-    durability=DurabilityPolicy.VOLATILE,
-    history=HistoryPolicy.KEEP_LAST,
-    depth=1,
-)
 RATE_HZ = 20.0  # PX4 leaves offboard if the stream drops below 2 Hz
 
 
@@ -39,6 +24,8 @@ class LandingNode(Node):
             takeoff_altitude=self.declare_parameter('takeoff_altitude', 5.0).value,
             goto_north=self.declare_parameter('goto_north', 5.0).value,
             goto_east=self.declare_parameter('goto_east', 0.0).value,
+            goto_yaw=math.radians(self.declare_parameter('goto_yaw_deg', 0.0).value),
+            hover_seconds=self.declare_parameter('hover_seconds', 2.0).value,
         )
         self.tel = Telemetry()
         self.last_state = None
@@ -97,8 +84,12 @@ class LandingNode(Node):
                 self.send_command(VehicleCommand.VEHICLE_CMD_COMPONENT_ARM_DISARM, param1=1.0)
             elif name == 'land':
                 self.send_command(VehicleCommand.VEHICLE_CMD_NAV_LAND)
+            elif name == 'disarm':
+                # param2 = 21196 forces the disarm (PX4's magic number)
+                self.send_command(VehicleCommand.VEHICLE_CMD_COMPONENT_ARM_DISARM,
+                                  param1=0.0, param2=21196.0)
 
-        if self.controller.finished:
+        if self.controller.settled:
             if self.controller.state is State.DONE:
                 self.get_logger().info('Mission complete, landed.')
             else:
