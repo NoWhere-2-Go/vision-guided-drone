@@ -1,17 +1,29 @@
 """ROS side of the landing system: subscriptions and publishers only.
 
-The decisions live in controller.py; this node feeds it PX4's state at 20 Hz
-and sends back what it asks for.
+The decisions live in controller.py; this node feeds it PX4's state and the
+marker position (from marker_node) at 20 Hz, and sends back what it asks for.
+
+    ros2 run vision_landing landing_node --ros-args -p mode:=land -p use_sim_time:=true
+
+Timing (timeouts, hold times, how old a marker sighting is) runs on the node's ROS
+clock. With use_sim_time:=true that is Gazebo's simulation time (bridged on /clock by
+camera.launch.py), which is what the vision modes need. PX4's own timestamps are no
+good for this: the DDS agent shifts them onto the real clock in jumps of seconds.
 """
 import math
 
 import rclpy
+from geometry_msgs.msg import PointStamped
 from px4_msgs.msg import (OffboardControlMode, TrajectorySetpoint, VehicleCommand,
                           VehicleLandDetected, VehicleLocalPosition, VehicleStatus)
+from rclpy.clock import Clock, ClockType
+from rcl_interfaces.msg import ParameterDescriptor
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
+from std_msgs.msg import String
 
-from vision_landing.controller import MissionController, State, Telemetry
+from vision_landing.controller import VISION_STATES, MissionController, State, Telemetry
+from vision_landing.estimator import MarkerEstimator
 from vision_landing.qos import PX4_QOS, STATE_QOS
 
 RATE_HZ = 20.0  # PX4 leaves offboard if the stream drops below 2 Hz
@@ -20,16 +32,27 @@ RATE_HZ = 20.0  # PX4 leaves offboard if the stream drops below 2 Hz
 class LandingNode(Node):
     def __init__(self):
         super().__init__('landing_node')
+        def p(name, default):
+            # dynamic_typing lets `-p takeoff_altitude:=5` work, not only `5.0`
+            value = self.declare_parameter(
+                name, default, ParameterDescriptor(dynamic_typing=True)).value
+            return float(value) if isinstance(default, float) else value
+
         self.controller = MissionController(
-            takeoff_altitude=self.declare_parameter('takeoff_altitude', 5.0).value,
-            goto_north=self.declare_parameter('goto_north', 5.0).value,
-            goto_east=self.declare_parameter('goto_east', 0.0).value,
-            goto_yaw=math.radians(self.declare_parameter('goto_yaw_deg', 0.0).value),
-            hover_seconds=self.declare_parameter('hover_seconds', 2.0).value,
+            mode=p('mode', 'waypoint'),
+            takeoff_altitude=p('takeoff_altitude', 5.0),
+            goto_north=p('goto_north', 5.0),
+            goto_east=p('goto_east', 0.0),
+            goto_yaw=math.radians(p('goto_yaw_deg', 0.0)),
+            hover_seconds=p('hover_seconds', 2.0),
+            track_seconds=p('track_seconds', 30.0),
+            max_speed_xy=p('max_speed_xy', 1.5),
+            descent_speed=p('descent_speed', 0.6),
         )
+        self.estimator = MarkerEstimator()
         self.tel = Telemetry()
         self.last_state = None
-        self.px4_time = None  # seconds, PX4's clock (simulation time in SITL)
+        self.wall_clock = Clock(clock_type=ClockType.SYSTEM_TIME)  # for PX4 message stamps
 
         self.create_subscription(VehicleLocalPosition, '/fmu/out/vehicle_local_position_v1',
                                  self.on_local_position, STATE_QOS)
@@ -37,20 +60,26 @@ class LandingNode(Node):
                                  self.on_status, STATE_QOS)
         self.create_subscription(VehicleLandDetected, '/fmu/out/vehicle_land_detected',
                                  self.on_land_detected, STATE_QOS)
+        self.create_subscription(PointStamped, '/marker/position_ned', self.on_marker, 10)
         self.mode_pub = self.create_publisher(OffboardControlMode, '/fmu/in/offboard_control_mode', PX4_QOS)
         self.setpoint_pub = self.create_publisher(TrajectorySetpoint, '/fmu/in/trajectory_setpoint', PX4_QOS)
         self.command_pub = self.create_publisher(VehicleCommand, '/fmu/in/vehicle_command', PX4_QOS)
+        self.state_pub = self.create_publisher(String, '/landing/state', 10)
 
         self.create_timer(1.0 / RATE_HZ, self.tick)
-        self.get_logger().info('Waiting for PX4 position...')
+        sim = self.get_parameter('use_sim_time').value
+        self.get_logger().info(f'Clock: {"simulation (/clock)" if sim else "real time"}. '
+                               'Waiting for PX4 position...')
+        if self.controller.mode != 'waypoint' and not sim:
+            self.get_logger().warning('Vision modes should run with -p use_sim_time:=true')
 
     # -- PX4 -> controller ------------------------------------------------
 
     def on_local_position(self, msg):
         self.tel.x, self.tel.y, self.tel.z = msg.x, msg.y, msg.z
+        self.tel.vx, self.tel.vy, self.tel.vz = msg.vx, msg.vy, msg.vz
         self.tel.heading = msg.heading
         self.tel.position_valid = msg.xy_valid and msg.z_valid
-        self.px4_time = msg.timestamp / 1e6
 
     def on_status(self, msg):
         self.tel.armed = msg.arming_state == VehicleStatus.ARMING_STATE_ARMED
@@ -59,22 +88,34 @@ class LandingNode(Node):
     def on_land_detected(self, msg):
         self.tel.landed = msg.landed
 
+    def on_marker(self, msg):
+        now = self.now()
+        if now is not None:
+            self.estimator.update(now, (msg.point.x, msg.point.y, msg.point.z))
+
     # -- controller -> PX4 ------------------------------------------------
 
     def tick(self):
-        if self.px4_time is None:
+        now = self.now()
+        if now is None:
             return
-        # Timeouts and hold times run on PX4's clock, so a slow simulator can't trip them.
-        out = self.controller.step(self.px4_time, self.tel)
+        estimate = self.estimator.estimate
+        self.tel.marker = None if estimate is None else tuple(float(v) for v in estimate)
+        self.tel.marker_age = self.estimator.age(now)
+        out = self.controller.step(now, self.tel)
         self.log_progress()
+        self.state_pub.publish(String(data=self.controller.state.value))
 
         if out.setpoint is not None:
-            # The mode message doubles as the heartbeat PX4 requires.
-            self.mode_pub.publish(OffboardControlMode(timestamp=self.stamp(), position=True))
             x, y, z, yaw = out.setpoint
+            velocity = list(out.velocity) if out.velocity else [math.nan] * 3
+            by_position = all(math.isfinite(v) for v in (x, y, z))
+            # The mode message doubles as the heartbeat PX4 requires.
+            self.mode_pub.publish(OffboardControlMode(
+                timestamp=self.stamp(), position=by_position, velocity=not by_position))
             self.setpoint_pub.publish(TrajectorySetpoint(
                 timestamp=self.stamp(), position=[x, y, z],
-                velocity=[math.nan] * 3, acceleration=[math.nan] * 3, yaw=yaw))
+                velocity=velocity, acceleration=[math.nan] * 3, yaw=yaw))
 
         for name in out.commands:
             if name == 'offboard':
@@ -90,7 +131,9 @@ class LandingNode(Node):
                                   param1=0.0, param2=21196.0)
 
         if self.controller.settled:
-            if self.controller.state is State.DONE:
+            if self.controller.state is State.DONE and self.controller.reason:
+                self.get_logger().warning(f'Mission ended: {self.controller.reason}')
+            elif self.controller.state is State.DONE:
                 self.get_logger().info('Mission complete, landed.')
             else:
                 self.get_logger().error(f'Mission failed: {self.controller.reason}')
@@ -102,8 +145,14 @@ class LandingNode(Node):
             target_system=1, target_component=1, source_system=1, source_component=1,
             from_external=True))
 
+    def now(self):
+        """Seconds on the node's clock, or None while sim time hasn't started."""
+        ns = self.get_clock().now().nanoseconds
+        return ns / 1e9 if ns > 0 else None
+
     def stamp(self):
-        return self.get_clock().now().nanoseconds // 1000  # microseconds
+        # Real-clock microseconds: the agent converts these to PX4's time assuming so.
+        return self.wall_clock.now().nanoseconds // 1000
 
     def log_progress(self):
         state = self.controller.state
@@ -113,6 +162,12 @@ class LandingNode(Node):
         if state in (State.TAKEOFF, State.GOTO, State.LAND):
             self.get_logger().info(
                 f'  x={self.tel.x:.1f} y={self.tel.y:.1f} altitude={-self.tel.z:.2f} m',
+                throttle_duration_sec=1.0)
+        elif state in VISION_STATES and self.tel.marker is not None:
+            mn, me, md = self.tel.marker
+            self.get_logger().info(
+                f'  marker offset N={mn - self.tel.x:+.2f} E={me - self.tel.y:+.2f} m, '
+                f'height {md - self.tel.z:.2f} m, last seen {self.tel.marker_age:.1f} s ago',
                 throttle_duration_sec=1.0)
 
 

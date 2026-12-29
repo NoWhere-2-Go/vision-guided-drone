@@ -1,4 +1,5 @@
-# Gazebo -> ROS 2 camera bridge for the x500_mono_cam_down model in the aruco world.
+# Gazebo -> ROS 2 bridge: simulation clock, plus the camera of the x500_mono_cam_down
+# model in the aruco world.
 # Used by launch/camera.launch.py. Find other names with `gz topic -l`.
 - ros_topic_name: /camera/image_raw
   gz_topic_name: /world/aruco/model/x500_mono_cam_down_0/link/camera_link/sensor/imager/image
@@ -10,4 +11,12 @@
   gz_topic_name: /world/aruco/model/x500_mono_cam_down_0/link/camera_link/sensor/imager/camera_info
   ros_type_name: sensor_msgs/msg/CameraInfo
   gz_type_name: gz.msgs.CameraInfo
+  direction: GZ_TO_ROS
+
+# Simulation time, for nodes started with use_sim_time:=true. Needed because PX4's
+# timestamps reach ROS shifted onto the real clock, in jumps of a few seconds.
+- ros_topic_name: /clock
+  gz_topic_name: /world/aruco/clock
+  ros_type_name: rosgraph_msgs/msg/Clock
+  gz_type_name: gz.msgs.Clock
   direction: GZ_TO_ROS
