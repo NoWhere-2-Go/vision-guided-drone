@@ -180,24 +180,24 @@ Always pass `use_sim_time:=true` in these modes (`landing.yaml` does). PX4's tim
 
 Every setting is a parameter: [config/landing.yaml](ros2_ws/src/vision_landing/config/landing.yaml) lists them all with their defaults. A few you are likely to change:
 
-| Parameter                   | Default    | Meaning                                                                       |
-| --------------------------- | ---------- | ----------------------------------------------------------------------------- |
-| `mode`                      | `waypoint` | `waypoint` (fly and land), `track` or `land` (`landing.yaml` sets `land`)     |
-| `track_seconds`             | 30         | how long to hold over the marker in track mode                                |
-| `max_speed_xy`              | 1.5        | speed limit relative to the marker while steering to it, m/s                  |
-| `descent_speed`             | 0.6        | fastest descent over the marker, m/s (slower near the ground)                 |
-| `feed_forward`              | true       | move with the marker at its estimated velocity, as well as steering towards it |
-| `filter.still_speed`        | 0.2        | estimated marker speeds below this count as standing still, m/s               |
+| Parameter            | Default    | Meaning                                                                        |
+| -------------------- | ---------- | ------------------------------------------------------------------------------ |
+| `mode`               | `waypoint` | `waypoint` (fly and land), `track` or `land` (`landing.yaml` sets `land`)      |
+| `track_seconds`      | 30         | how long to hold over the marker in track mode                                 |
+| `max_speed_xy`       | 1.5        | speed limit relative to the marker while steering to it, m/s                   |
+| `descent_speed`      | 0.6        | fastest descent over the marker, m/s (slower near the ground)                  |
+| `feed_forward`       | true       | move with the marker at its estimated velocity, as well as steering towards it |
+| `filter.still_speed` | 0.2        | estimated marker speeds below this count as standing still, m/s                |
 
 How it lands:
 
-| State    | What it does                                                                                     |
-| -------- | ------------------------------------------------------------------------------------------------ |
-| search   | holds; if no marker for 15 s, climbs 2 m and looks again (up to 9 m), then lands in place        |
-| approach | steers towards the marker by velocity, holding altitude                                          |
-| descend  | comes down only while centred: within 8% of the height, between 10 and 40 cm                     |
+| State    | What it does                                                                                                                       |
+| -------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| search   | holds; if no marker for 15 s, climbs 2 m and looks again (up to 9 m), then lands in place                                          |
+| approach | steers towards the marker by velocity, holding altitude                                                                            |
+| descend  | comes down only while centred: within 8% of the height, between 10 and 40 cm                                                       |
 | final    | below 0.8 m it commits: keeps coming down even after the camera loses the marker (about 0.4 m), steering to its predicted position |
-| lost     | marker unseen for 1 s: keeps following its predicted position; if it's gone for 2 s more, climbs back up and searches |
+| lost     | marker unseen for 1 s: keeps following its predicted position; if it's gone for 2 s more, climbs back up and searches              |
 
 Touchdown is when it is still asking to descend but has come down less than 10 cm in the last second, close to the marker's height. It then disarms. This is judged from its positions: PX4's vertical speed estimate can take seconds to settle on the ground, and on a moving pad those seconds matter. If the final descent goes 4 s without a sighting and still isn't down, it hands over to PX4's land mode.
 
@@ -244,15 +244,15 @@ How the drone keeps up:
 
 Measured against Gazebo's true positions with `run_landings.sh`. Each run had a fresh simulator, and the pad set off in a random direction when the drone started searching.
 
-| Target                  | Runs | Within 20 cm | Touchdown distance from centre |
-| ----------------------- | ---- | ------------ | ------------------------------ |
-| fixed                   | 10   | 10           | 0.1 to 3.3 cm                  |
-| 0.5 m/s straight        | 10   | 10           | 0.8 to 3.8 cm                  |
-| 1.0 m/s straight        | 5    | 5            | 0.8 to 3.8 cm                  |
-| 1.5 m/s straight        | 5    | 5            | 0.7 to 3.1 cm                  |
-| 0.5 m/s, turning 6°/s   | 4    | 4            | 6.5 to 8.6 cm                  |
+| Target                | Runs | Within 20 cm | Touchdown distance from centre |
+| --------------------- | ---- | ------------ | ------------------------------ |
+| fixed                 | 10   | 10           | 0.1 to 3.3 cm                  |
+| 0.5 m/s straight      | 10   | 10           | 0.8 to 3.8 cm                  |
+| 1.0 m/s straight      | 5    | 5            | 0.8 to 3.8 cm                  |
+| 1.5 m/s straight      | 5    | 5            | 0.7 to 3.1 cm                  |
+| 0.5 m/s, turning 6°/s | 4    | 4            | 6.5 to 8.6 cm                  |
 
-The fixed, 1.0 and 1.5 m/s rows ran on code from before the last touchdown fix ([PLAN.md](PLAN.md) has the details). On a turning target the drone sits about 8 cm outside the turn, because the filter assumes straight-line motion.
+The fixed, 1.0 and 1.5 m/s rows ran on code from before the last touchdown fix. On a turning target the drone sits about 8 cm outside the turn, because the filter assumes straight-line motion.
 
 ![A landing on the pad moving at 0.5 m/s](docs/landing_moving.png)
 
@@ -293,13 +293,13 @@ These copies are only for the editor. Code still runs in the container.
 
 ## Troubleshooting
 
-| Problem                                          | Fix                                                                                                        |
-| ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------- |
-| `service "sim" is not running`                   | `docker compose up -d`                                                                                     |
-| `Timed out waiting for Gazebo world`             | Run `GZ_VERBOSE=3 start-sim.sh` and read the output above the error                                        |
-| Node stays on `Waiting for PX4 position...`      | Check that both the simulator and the agent are running                                                    |
-| `Mission failed: could not arm in offboard mode` | Start the simulator first and wait for `home set`, then the agent, then the node                           |
-| Simulation feels very slow                       | Check the real-time factor: `gz topic -e -t /stats -n 1` (look at `real_time_factor`; it should be near 1) |
+| Problem                                                       | Fix                                                                                                                                                  |
+| ------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `service "sim" is not running`                                | `docker compose up -d`                                                                                                                               |
+| `Timed out waiting for Gazebo world`                          | Run `GZ_VERBOSE=3 start-sim.sh` and read the output above the error                                                                                  |
+| Node stays on `Waiting for PX4 position...`                   | Check that both the simulator and the agent are running                                                                                              |
+| `Mission failed: could not arm in offboard mode`              | Start the simulator first and wait for `home set`, then the agent, then the node                                                                     |
+| Simulation feels very slow                                    | Check the real-time factor: `gz topic -e -t /stats -n 1` (look at `real_time_factor`; it should be near 1)                                           |
 | PX4 says `Preflight Fail: Battery unhealthy`, `Arming denied` | PX4's simulated battery stopped publishing. It happened in 2 of about 70 runs, along with other PX4 background tasks stalling. Restart the simulator |
 
 `start-sim.sh` shrinks the simulated camera to 640x480 at 20 Hz. The stock 1280x960 at 30 Hz slows the simulation to about 0.07x real time without a GPU. Override with `CAM_WIDTH`, `CAM_HEIGHT` and `CAM_RATE`.
