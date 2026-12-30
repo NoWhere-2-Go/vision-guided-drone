@@ -5,11 +5,16 @@ marker position (from marker_node) at 20 Hz, and sends back what it asks for.
 
     ros2 run vision_landing landing_node --ros-args -p mode:=land -p use_sim_time:=true
 
+Every setting of MissionController is a parameter of the same name (except goto_yaw,
+given here in degrees as goto_yaw_deg), and every setting of MarkerEstimator is one
+under `filter.`, e.g. -p filter.still_speed:=0.3. config/landing.yaml lists them all.
+
 Timing (timeouts, hold times, how old a marker sighting is) runs on the node's ROS
 clock. With use_sim_time:=true that is Gazebo's simulation time (bridged on /clock by
 camera.launch.py), which is what the vision modes need. PX4's own timestamps are no
 good for this: the DDS agent shifts them onto the real clock in jumps of seconds.
 """
+import inspect
 import math
 
 import rclpy
@@ -38,18 +43,17 @@ class LandingNode(Node):
                 name, default, ParameterDescriptor(dynamic_typing=True)).value
             return float(value) if isinstance(default, float) else value
 
+        def settings(cls, prefix='', skip=()):
+            """A parameter for each keyword argument of cls, defaulting to cls's default."""
+            return {name: p(prefix + name, arg.default)
+                    for name, arg in inspect.signature(cls.__init__).parameters.items()
+                    if name != 'self' and name not in skip and arg.default is not None}
+
         self.controller = MissionController(
-            mode=p('mode', 'waypoint'),
-            takeoff_altitude=p('takeoff_altitude', 5.0),
-            goto_north=p('goto_north', 5.0),
-            goto_east=p('goto_east', 0.0),
             goto_yaw=math.radians(p('goto_yaw_deg', 0.0)),
             hover_seconds=p('hover_seconds', 2.0),
-            track_seconds=p('track_seconds', 30.0),
-            max_speed_xy=p('max_speed_xy', 1.5),
-            descent_speed=p('descent_speed', 0.6),
-        )
-        self.estimator = MarkerEstimator()
+            **settings(MissionController, skip=('goto_yaw', 'hover_seconds')))
+        self.estimator = MarkerEstimator(**settings(MarkerEstimator, prefix='filter.'))
         self.tel = Telemetry()
         self.last_state = None
         self.wall_clock = Clock(clock_type=ClockType.SYSTEM_TIME)  # for PX4 message stamps
@@ -90,8 +94,13 @@ class LandingNode(Node):
 
     def on_marker(self, msg):
         now = self.now()
-        if now is not None:
-            self.estimator.update(now, (msg.point.x, msg.point.y, msg.point.z))
+        if now is None:
+            return
+        # When the measurement is from (marker_node stamps it with the time of the drone
+        # position it used). Fall back to now if the clocks don't match.
+        taken = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+        t = taken if 0.0 <= now - taken < 1.0 else now
+        self.estimator.update(t, (msg.point.x, msg.point.y, msg.point.z))
 
     # -- controller -> PX4 ------------------------------------------------
 
@@ -99,8 +108,9 @@ class LandingNode(Node):
         now = self.now()
         if now is None:
             return
-        estimate = self.estimator.estimate
-        self.tel.marker = None if estimate is None else tuple(float(v) for v in estimate)
+        position, velocity = self.estimator.predict(now)
+        self.tel.marker = None if position is None else tuple(float(v) for v in position)
+        self.tel.marker_velocity = None if velocity is None else tuple(float(v) for v in velocity)
         self.tel.marker_age = self.estimator.age(now)
         out = self.controller.step(now, self.tel)
         self.log_progress()
@@ -165,9 +175,11 @@ class LandingNode(Node):
                 throttle_duration_sec=1.0)
         elif state in VISION_STATES and self.tel.marker is not None:
             mn, me, md = self.tel.marker
+            vn, ve, _ = self.tel.marker_velocity
             self.get_logger().info(
                 f'  marker offset N={mn - self.tel.x:+.2f} E={me - self.tel.y:+.2f} m, '
-                f'height {md - self.tel.z:.2f} m, last seen {self.tel.marker_age:.1f} s ago',
+                f'height {md - self.tel.z:.2f} m, moving N={vn:+.2f} E={ve:+.2f} m/s, '
+                f'last seen {self.tel.marker_age:.1f} s ago',
                 throttle_duration_sec=1.0)
 
 

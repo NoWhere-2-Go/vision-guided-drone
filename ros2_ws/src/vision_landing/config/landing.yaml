@@ -1,0 +1,76 @@
+# Parameters for landing.launch.py. Distances in metres, speeds in m/s, times in seconds
+# (simulation time). Each landing_node setting is the MissionController argument of the
+# same name (controller.py says more about each); `filter` settings are MarkerEstimator's.
+# Use your own copy with: ros2 launch vision_landing landing.launch.py params_file:=/path/to/it.yaml
+
+landing_node:
+  ros__parameters:
+    use_sim_time: true
+
+    # Mission
+    mode: land                # waypoint | track | land
+    takeoff_altitude: 5.0
+    goto_north: 2.0           # where to look for the marker, from the takeoff point
+    goto_east: 1.0
+    goto_yaw_deg: 0.0         # turn by this much on the way
+    hover_seconds: 2.0        # at the goto point before searching (or landing, in waypoint mode)
+    track_seconds: 30.0       # track mode: hold above the marker this long, then land
+
+    # Flying to points
+    tolerance: 0.3            # within this of a point counts as there...
+    hold_seconds: 2.0         # ...for this long
+    engage_cycles: 10         # setpoints to stream before asking for offboard
+    command_period: 1.0       # repeat unanswered commands this often
+    engage_timeout: 20.0
+    stage_timeout: 60.0       # takeoff or goto taking longer than this: land
+    land_timeout: 150.0       # PX4 land mode
+    ground_tolerance: 0.15    # PX4 land mode: this close to the takeoff height counts as down
+
+    # Following the marker
+    gain_xy: 0.8              # speed per metre of offset
+    max_speed_xy: 1.5         # relative to the marker, on top of its own speed
+    feed_forward: true        # add the marker's estimated velocity
+    max_target_speed: 3.0     # cap on that velocity
+    lookahead: 0.3            # steer by the offset this far ahead, to damp overshoot
+    gain_z: 0.8
+    max_speed_z: 1.0
+    track_tolerance: 0.2      # track mode: centred means within this
+
+    # Coming down
+    descent_speed: 0.6
+    final_speed: 0.3          # also the slowest descent speed
+    center_ratio: 0.08        # centred means within this x height...
+    center_min: 0.10          # ...but at least this...
+    center_max: 0.40          # ...and at most this
+    center_hold: 1.0          # centred this long before descending
+    commit_height: 0.8        # below this, go down without needing to see the marker
+    touchdown_speed: 0.1      # down: descended slower than this on average...
+    touchdown_seconds: 1.0    # ...over this long...
+    touchdown_height: 0.5     # ...this close to the marker's height
+    final_timeout: 30.0
+    final_blind_limit: 4.0    # final descent: marker unseen this long, not down yet: PX4 lands in place
+
+    # Losing it and searching
+    marker_fresh: 1.0         # no sighting for this long counts as lost
+    lost_hold: 2.0            # follow the prediction this long, then search again
+    search_timeout: 15.0      # not found: climb by search_climb and look again...
+    search_climb: 2.0
+    max_search_altitude: 9.0  # ...up to here, then land in place
+
+    # Marker filter (constant-velocity Kalman filter)
+    filter:
+      accel_noise: 0.2        # how hard the marker may accelerate (m/s^2), horizontally
+      accel_noise_z: 0.05     # and vertically
+      measurement_noise: 0.08 # one detection's error (m)
+      initial_speed: 1.0      # spread of the unknown speed at first sighting
+      gate: 1.0               # ignore a sighting this far from where it was expected...
+      reset_after: 5          # ...unless this many in a row are
+      max_prediction: 3.0     # predict at most this far past the last sighting
+      still_speed: 0.2        # slower than this counts as not moving
+
+marker_node:
+  ros__parameters:
+    use_sim_time: true
+    marker_size: 0.5          # side of the marker including its black border
+    marker_id: 0
+    dictionary: DICT_4X4_50

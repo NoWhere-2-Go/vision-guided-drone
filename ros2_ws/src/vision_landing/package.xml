@@ -21,6 +21,10 @@
   <exec_depend>launch_ros</exec_depend>
   <exec_depend>ros_gz_bridge</exec_depend>
   <exec_depend>image_view</exec_depend>
+  <!-- MicroXRCEAgent (started by landing.launch.py) is built into the image, not a ROS package. -->
+
+  <test_depend>python3-pytest</test_depend>
+  <test_depend>python3-yaml</test_depend>
 
   <export>
     <build_type>ament_python</build_type>

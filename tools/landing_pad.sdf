@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A 1.5 m square, 10 cm thick pad with the landing marker on top, moved by velocity
+     commands on /model/landing_pad/cmd_vel. Spawned by tools/moving_target.py.
+     No gravity and floating 1 cm up, so it slides without ground friction; the
+     velocity controller holds it level and at its height when the drone lands on it. -->
+<sdf version="1.9">
+  <model name="landing_pad">
+    <link name="base">
+      <gravity>false</gravity>
+      <inertial>
+        <mass>500</mass>
+        <inertia>
+          <ixx>100</ixx>
+          <iyy>100</iyy>
+          <izz>180</izz>
+        </inertia>
+      </inertial>
+      <collision name="collision">
+        <geometry>
+          <box>
+            <size>1.5 1.5 0.1</size>
+          </box>
+        </geometry>
+      </collision>
+      <visual name="pad">
+        <geometry>
+          <box>
+            <size>1.5 1.5 0.1</size>
+          </box>
+        </geometry>
+        <material>
+          <ambient>0.95 0.95 0.95 1</ambient>
+          <diffuse>0.95 0.95 0.95 1</diffuse>
+          <specular>0.1 0.1 0.1 1</specular>
+        </material>
+      </visual>
+      <visual name="marker">
+        <pose>0 0 0.0505 0 0 0</pose>
+        <geometry>
+          <plane>
+            <normal>0 0 1</normal>
+            <size>0.5 0.5</size>
+          </plane>
+        </geometry>
+        <material>
+          <diffuse>1 1 1 1</diffuse>
+          <specular>0.4 0.4 0.4 1</specular>
+          <pbr>
+            <metal>
+              <albedo_map>model://arucotag/arucotag.png</albedo_map>
+            </metal>
+          </pbr>
+        </material>
+      </visual>
+    </link>
+    <plugin filename="gz-sim-velocity-control-system" name="gz::sim::systems::VelocityControl"/>
+  </model>
+</sdf>

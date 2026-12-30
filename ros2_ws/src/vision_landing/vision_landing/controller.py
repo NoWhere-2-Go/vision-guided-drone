@@ -10,7 +10,9 @@ Modes:
 
 Vision states steer by velocity towards the filtered marker position minus the
 drone's current position. Both are in PX4's frame, so PX4's slow position drift
-cancels, and a small heading error only bends the path a little.
+cancels, and a small heading error only bends the path a little. The marker's own
+estimated velocity is added on top (feed-forward), so a moving target is followed
+without lagging behind it.
 """
 import math
 from dataclasses import dataclass, field
@@ -52,7 +54,8 @@ class Telemetry:
     armed: bool = False
     offboard: bool = False  # PX4 is currently in offboard mode
     landed: bool = False
-    marker: tuple = None    # filtered marker position (north, east, down), or None
+    marker: tuple = None    # filtered marker position (north, east, down) now, or None
+    marker_velocity: tuple = None  # its velocity (north, east, down) in m/s, or None
     marker_age: float = math.inf  # seconds since the marker was last seen
 
 
@@ -89,10 +92,10 @@ class MissionController:
                  descent_speed=0.6, final_speed=0.3, center_ratio=0.08,
                  center_min=0.10, center_max=0.40, center_hold=1.0,
                  commit_height=0.8, marker_fresh=1.0, lost_hold=2.0, lookahead=0.3,
-                 track_tolerance=0.2,
+                 track_tolerance=0.2, feed_forward=True, max_target_speed=3.0,
                  search_timeout=15.0, search_climb=2.0, max_search_altitude=9.0,
-                 touchdown_speed=0.1, touchdown_seconds=1.5, touchdown_height=0.5,
-                 final_timeout=30.0):
+                 touchdown_speed=0.1, touchdown_seconds=1.0, touchdown_height=0.5,
+                 final_timeout=30.0, final_blind_limit=4.0):
         if mode not in ('waypoint', 'track', 'land'):
             raise ValueError(f'unknown mode {mode!r}')
         self.mode = mode
@@ -135,15 +138,24 @@ class MissionController:
         # velocity. Damps the overshoot that the drone's lag and image latency cause.
         self.lookahead = lookahead
         self.track_tolerance = track_tolerance  # track mode: centred means within this
+        # Add the marker's estimated velocity to the command, at most max_target_speed.
+        self.feed_forward = feed_forward
+        self.max_target_speed = max_target_speed
         self.lost_hold = lost_hold        # wait this long for it to come back
         self.search_timeout = search_timeout
         self.search_climb = search_climb
         self.max_search_altitude = max_search_altitude
+        # Touchdown: over the last touchdown_seconds, the height changed by less than
+        # touchdown_speed x that time. Judged from positions rather than PX4's vertical
+        # speed estimate, which can take seconds to settle once the drone is down.
         self.touchdown_speed = touchdown_speed
         self.touchdown_seconds = touchdown_seconds
         # On the ground the body is ~0.23 m above the marker, so below this counts as down.
         self.touchdown_height = touchdown_height
         self.final_timeout = final_timeout
+        # Final descent without a sighting for this long, and not yet down: stop steering
+        # to an old prediction and let PX4 land in place.
+        self.final_blind_limit = final_blind_limit
 
         self.state = State.WAIT_POSITION
         self.reason = ''
@@ -159,8 +171,8 @@ class MissionController:
         self._search_xy = None
         self._seen_since = None
         self._centered_since = None
-        self._still_since = None
-        self._hold = None              # (x, y, z) to hold while LOST
+        self._heights = []             # (t, z) during the final descent
+        self._hold = None              # (x, y, z) where the marker was lost
         self._lost_from = None         # state to return to when the marker comes back
         self._track_start = None       # when tracking began (kept through short losses)
 
@@ -305,9 +317,9 @@ class MissionController:
                 return self._final(t, tel)
             # Descend only while centred; otherwise stop and re-centre.
             vz = self._descent_rate(height) if error < self._center_tolerance(height) else 0.0
-            return self._velocity(dn, de, vz)
+            return self._velocity(dn, de, vz, tel)
 
-        out = self._velocity(dn, de, self._hold_altitude_vz(tel))
+        out = self._velocity(dn, de, self._hold_altitude_vz(tel), tel)
         if self.state is State.APPROACH and centred:
             if self.mode == 'land':
                 self._enter(State.DESCEND, t)
@@ -328,21 +340,36 @@ class MissionController:
         dn, de = self._lead(dn, de, tel)
         # "Not moving" only means touchdown close to the marker's height: a drone that
         # stalls in the air must never be taken for landed (we disarm at touchdown).
-        if (t - self._stage_start > 1.0 and abs(tel.vz) < self.touchdown_speed
-                and height < self.touchdown_height):
-            if self._still_since is None:
-                self._still_since = t
-            if t - self._still_since >= self.touchdown_seconds:
-                return self._done(t, tel)
-        else:
-            self._still_since = None
+        if (t - self._stage_start > 1.0 and height < self.touchdown_height
+                and self._stopped_descending(t, tel)):
+            return self._done(t, tel)
+        hold = Output(setpoint=(tel.x, tel.y, tel.z, self._heading()))
         if t - self._stage_start > self.final_timeout:
-            return self._start_px4_land(t, Output(setpoint=(tel.x, tel.y, tel.z, self._heading())),
-                                        'final descent timed out')
-        return self._velocity(dn, de, self.final_speed)
+            return self._start_px4_land(t, hold, 'final descent timed out')
+        if tel.marker_age > self.final_blind_limit:
+            return self._start_px4_land(t, hold, 'marker unseen too long in the final descent')
+        return self._velocity(dn, de, self.final_speed, tel)
+
+    def _stopped_descending(self, t, tel):
+        heights = self._heights
+        heights.append((t, tel.z))
+        while len(heights) > 1 and heights[1][0] <= t - self.touchdown_seconds:
+            heights.pop(0)
+        span = t - heights[0][0]
+        if span < self.touchdown_seconds - 1e-6:
+            return False
+        zs = [z for _, z in heights]
+        return max(zs) - min(zs) < self.touchdown_speed * span
 
     def _lost(self, t, tel):
-        out = Output(setpoint=(*self._hold, self._heading()))
+        # Keep following where the filter predicts the marker is (for a still marker,
+        # where it was last seen), at the height it was lost at.
+        vz = _clip(self.gain_z * (self._hold[2] - tel.z), self.max_speed_z)
+        if tel.marker is not None:
+            dn, de, _ = self._marker_offset(tel)
+            out = self._velocity(*self._lead(dn, de, tel), vz, tel)
+        else:
+            out = Output(setpoint=(*self._hold, self._heading()))
         if self._marker_visible(tel):
             self._enter(self._lost_from, t)
             return out
@@ -362,8 +389,15 @@ class MissionController:
         mn, me, md = tel.marker
         return mn - tel.x, me - tel.y, md - tel.z
 
+    def _target_velocity(self, tel):
+        if not self.feed_forward or tel.marker_velocity is None:
+            return 0.0, 0.0
+        return _clip_norm(tel.marker_velocity[0], tel.marker_velocity[1], self.max_target_speed)
+
     def _lead(self, dn, de, tel):
-        return dn - tel.vx * self.lookahead, de - tel.vy * self.lookahead
+        # The offset expected `lookahead` seconds from now, at the current velocities.
+        tn, te = self._target_velocity(tel)
+        return dn + (tn - tel.vx) * self.lookahead, de + (te - tel.vy) * self.lookahead
 
     def _center_tolerance(self, height):
         return max(self.center_min, min(self.center_max, self.center_ratio * height))
@@ -376,9 +410,11 @@ class MissionController:
         target_z = self._home[2] - self._search_altitude
         return _clip(self.gain_z * (target_z - tel.z), self.max_speed_z)
 
-    def _velocity(self, dn, de, vz):
+    def _velocity(self, dn, de, vz, tel):
+        # Close the offset (at most max_speed_xy), on top of moving with the marker.
         vn, ve = _clip_norm(self.gain_xy * dn, self.gain_xy * de, self.max_speed_xy)
-        return Output(setpoint=(NAN, NAN, NAN, self._heading()), velocity=(vn, ve, vz))
+        tn, te = self._target_velocity(tel)
+        return Output(setpoint=(NAN, NAN, NAN, self._heading()), velocity=(vn + tn, ve + te, vz))
 
     def _update_centred(self, t, centred_now):
         if not centred_now:
@@ -392,7 +428,7 @@ class MissionController:
         self._lost_from = self.state
         self._hold = (tel.x, tel.y, tel.z)
         self._enter(State.LOST, t)
-        return Output(setpoint=(*self._hold, self._heading()))
+        return self._lost(t, tel)
 
     def _heading(self):
         return self._yaw + self.goto_yaw
@@ -436,7 +472,7 @@ class MissionController:
         self._on_ground_since = None
         self._seen_since = None
         self._centered_since = None
-        self._still_since = None
+        self._heights = []
         self._cycles = 0
 
     def _fail(self, reason):

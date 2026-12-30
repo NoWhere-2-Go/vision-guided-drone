@@ -2,7 +2,8 @@
 
 Publishes:
   /marker/pose_camera   PoseStamped   marker in the camera frame (x right, y down, z forward)
-  /marker/position_ned  PointStamped  marker in PX4's local NED frame
+  /marker/position_ned  PointStamped  marker in PX4's local NED frame, stamped with the
+                                      time of the drone position it was worked out from
   /marker/debug_image   Image         annotated frame (only built while someone subscribes)
 """
 import cv2
@@ -32,6 +33,7 @@ class MarkerNode(Node):
         self.distortion = None
         self.attitude = None   # (w, x, y, z), body -> NED
         self.position = None   # drone in local NED
+        self.position_stamp = None  # when it arrived, on this node's clock
         self.seen = 0
         self.frames = 0
 
@@ -57,6 +59,7 @@ class MarkerNode(Node):
     def on_position(self, msg):
         if msg.xy_valid and msg.z_valid:
             self.position = np.array([msg.x, msg.y, msg.z], dtype=np.float64)
+            self.position_stamp = self.get_clock().now().to_msg()
 
     def on_image(self, msg):
         if self.camera_matrix is None:
@@ -72,7 +75,10 @@ class MarkerNode(Node):
             if self.attitude is not None and self.position is not None:
                 ned = camera_to_ned(detection.tvec, self.attitude, self.position)
                 point = PointStamped()
-                point.header = msg.header
+                # The marker is placed relative to the drone's latest position, not where
+                # the drone was when the image was taken. When the drone moves with the
+                # marker, the result describes the marker at that position's time.
+                point.header.stamp = self.position_stamp
                 point.header.frame_id = 'local_ned'
                 point.point.x, point.point.y, point.point.z = (float(v) for v in ned)
                 self.ned_pub.publish(point)

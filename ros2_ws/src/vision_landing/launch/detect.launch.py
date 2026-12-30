@@ -16,5 +16,7 @@ def generate_launch_description():
     return LaunchDescription([
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(os.path.join(share, 'launch', 'camera.launch.py'))),
-        Node(package='vision_landing', executable='marker_node', name='marker_node'),
+        # Simulation time, so its timestamps match landing_node's.
+        Node(package='vision_landing', executable='marker_node', name='marker_node',
+             parameters=[{'use_sim_time': True}]),
     ])

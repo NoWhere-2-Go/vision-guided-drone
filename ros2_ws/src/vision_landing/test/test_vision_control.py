@@ -12,12 +12,21 @@ MARKER_DOWN = 0.23  # marker is this far below the body origin when sitting on i
 
 
 class VisionDrone:
-    def __init__(self, marker=(0.0, 0.0), noise=0.02, seed=0):
+    def __init__(self, marker=(0.0, 0.0), noise=0.02, seed=0, marker_velocity=(0.0, 0.0),
+                 turn_rate=0.0, delay=0.1, estimator=None):
         self.tel = Telemetry(position_valid=True)
         self.marker = np.array([marker[0], marker[1], MARKER_DOWN])
+        self.marker_velocity = np.array(marker_velocity, dtype=float)  # north, east m/s
+        self.turn_rate = turn_rate  # rad/s the marker's direction of travel turns
+        self.moving = True          # set False to keep the marker still for now
+        self.delay = delay          # detections describe the marker this long ago
+        self._history = []          # (t, marker position)
+        self.vz_settle = 0.0        # PX4's vertical speed estimate lags the truth by this (s)
+        self.landed_at = None       # when it came back down to the ground
+        self._airborne = False
         self.noise = noise
         self.rng = np.random.default_rng(seed)
-        self.estimator = MarkerEstimator()
+        self.estimator = estimator or MarkerEstimator()
         self.blind = False          # camera sees nothing
         self.stuck_at = None        # can't descend below this height above the marker
         self.landing = False
@@ -54,19 +63,38 @@ class VisionDrone:
         pos = pos + self.vel * DT
         if pos[2] >= 0.0:  # ground
             pos[2], self.vel[2] = 0.0, 0.0
+            if self.landed_at is None and self._airborne:
+                self.landed_at = t
             if self.landing:
                 t_.landed, t_.armed = True, False
+        self._airborne = self._airborne or pos[2] < -0.5
         if self.stuck_at is not None and self.marker[2] - pos[2] < self.stuck_at:
             pos[2], self.vel[2] = self.marker[2] - self.stuck_at, 0.0
+        reported_vz = t_.vz
         t_.x, t_.y, t_.z = pos
         t_.vx, t_.vy, t_.vz = self.vel
+        if self.vz_settle > 0:
+            t_.vz = reported_vz + (self.vel[2] - reported_vz) * min(1.0, DT / self.vz_settle)
 
-        height = self.marker[2] - pos[2]
-        offset = np.hypot(*(self.marker[:2] - pos[:2]))
+        if self.moving:
+            c, s = math.cos(self.turn_rate * DT), math.sin(self.turn_rate * DT)
+            vn, ve = self.marker_velocity
+            self.marker_velocity = np.array([c * vn - s * ve, s * vn + c * ve])
+            self.marker[:2] += self.marker_velocity * DT
+
+        # The camera sees the marker as it was `delay` ago, stamped with that time.
+        self._history.append((t, self.marker.copy()))
+        while self._history and self._history[0][0] < t - self.delay - 1e-9:
+            self._history.pop(0)
+        seen_t, seen = self._history[0]
+        height = seen[2] - pos[2]
+        offset = np.hypot(*(seen[:2] - pos[:2]))
         in_view = 0.6 < height < 8.0 and offset < 0.8 * height
         if in_view and not self.blind:
-            self.estimator.update(t, self.marker + self.rng.normal(0, self.noise, 3))
-        t_.marker = None if self.estimator.estimate is None else tuple(self.estimator.estimate)
+            self.estimator.update(seen_t, seen + self.rng.normal(0, self.noise, 3))
+        position, velocity = self.estimator.predict(t)
+        t_.marker = None if position is None else tuple(position)
+        t_.marker_velocity = None if velocity is None else tuple(velocity)
         t_.marker_age = self.estimator.age(t)
 
     def horizontal_error(self):
@@ -123,7 +151,7 @@ def test_lands_from_various_offsets_with_noisy_detections(seed):
     assert drone.horizontal_error() < 0.2
 
 
-def test_horizontal_speed_is_limited():
+def test_horizontal_speed_is_limited():  # relative to the marker; this one is still
     drone = VisionDrone()
     controller = land_mode(max_speed_xy=1.0)
     _, outputs = fly(controller, drone)
@@ -238,3 +266,112 @@ def test_track_mode_waits_until_within_20_cm():
     controller = MissionController(mode='track', takeoff_altitude=5.0, goto_north=3.0)
     fly(controller, drone, until=lambda d, c: c.state is State.TRACK)
     assert drone.horizontal_error() < 0.2
+
+
+# -- moving target ----------------------------------------------------------
+
+def moving_target_landing(speed, heading_deg=0.0, turn_rate=0.0, seed=0, noise=0.03,
+                          blind_at=None, blind_for=0.0, **kw):
+    """Land on a marker that starts moving once the drone is searching above it."""
+    h = math.radians(heading_deg)
+    drone = VisionDrone(noise=noise, seed=seed, turn_rate=turn_rate,
+                        marker_velocity=(speed * math.cos(h), speed * math.sin(h)))
+    drone.moving = False
+    controller = land_mode(goto_north=1.0, goto_east=0.5, **kw)
+    errors = []
+    blind_until = [None]
+
+    def each(t, d, c, out):
+        if c.state is State.SEARCH:
+            d.moving = True
+        if blind_at is not None and blind_until[0] is None and c.state is State.DESCEND \
+                and d.marker[2] - d.tel.z < blind_at:
+            blind_until[0] = t + blind_for
+            d.blind = True
+        if blind_until[0] is not None and t >= blind_until[0]:
+            d.blind = False
+        if c.state is State.DESCEND:
+            errors.append(d.horizontal_error())
+    # Touchdown: the fake has no pad to stand on, so measure where it touches the marker's height.
+    states, _ = fly(controller, drone, each=each,
+                    until=lambda d, c: c.state is State.FINAL and d.marker[2] - d.tel.z < 0.25)
+    return drone, controller, states, errors
+
+
+@pytest.mark.parametrize('heading', [0, 70, 160, 250])
+def test_lands_on_a_target_moving_at_half_a_metre_a_second(heading):
+    drone, controller, states, _ = moving_target_landing(0.5, heading, seed=heading)
+    assert State.FINAL in states, controller.reason
+    assert drone.horizontal_error() < 0.2
+
+
+def test_lands_on_a_target_moving_at_one_metre_a_second():
+    drone, controller, states, _ = moving_target_landing(1.0, 40)
+    assert State.FINAL in states, controller.reason
+    assert drone.horizontal_error() < 0.2
+
+
+def test_lands_on_a_turning_target():
+    # 0.5 m/s around a 5 m circle
+    drone, controller, states, _ = moving_target_landing(0.5, 0, turn_rate=0.1)
+    assert State.FINAL in states, controller.reason
+    assert drone.horizontal_error() < 0.2
+
+
+def test_feed_forward_keeps_it_centred_on_a_moving_target():
+    _, _, _, with_ff = moving_target_landing(0.5, 30)
+    _, _, _, without = moving_target_landing(0.5, 30, feed_forward=False)
+    # Without it, the drone trails the marker by speed / gain (0.5 / 0.8 = 0.6 m), which is
+    # outside the centring tolerance, so it can hardly descend at all.
+    assert np.median(with_ff) < 0.1
+    assert np.median(without) > 0.3
+
+
+def test_carries_on_through_a_short_dropout_on_a_moving_target():
+    drone, controller, states, _ = moving_target_landing(0.5, 120, blind_at=3.0, blind_for=0.8)
+    assert State.FINAL in states, controller.reason
+    assert drone.horizontal_error() < 0.2
+
+
+def test_follows_the_prediction_while_lost():
+    # A longer dropout: LOST keeps following where the marker should be, and picks it
+    # up again in view instead of having to search for it.
+    drone, controller, states, _ = moving_target_landing(0.5, 200, blind_at=3.0, blind_for=1.8)
+    assert State.LOST in states and State.SEARCH not in order(states)[order(states).index(State.LOST):]
+    assert drone.horizontal_error() < 0.2
+
+
+# -- touchdown ---------------------------------------------------------------
+
+def test_touchdown_is_declared_soon_after_reaching_the_ground():
+    # Even when PX4's vertical speed estimate takes seconds to settle: touchdown is
+    # judged from positions.
+    drone = VisionDrone()
+    drone.vz_settle = 3.0
+    controller = land_mode()
+    fly(controller, drone)
+    assert controller.state is State.DONE, controller.reason
+    done_at = drone.time  # fly stops once the controller has settled (disarm sent)
+    assert drone.landed_at is not None
+    assert done_at - drone.landed_at < controller.touchdown_seconds + 1.0
+
+
+def test_touchdown_on_a_moving_target_is_declared_soon_after_contact():
+    drone, controller, states, _ = moving_target_landing(0.5, 30)
+    drone.vz_settle = 3.0
+    fly(controller, drone)
+    assert controller.state is State.DONE, controller.reason
+    assert drone.time - drone.landed_at < controller.touchdown_seconds + 1.0
+
+
+def test_final_descent_hands_over_to_px4_if_blind_for_too_long():
+    drone = VisionDrone()
+    # Held up in the air below where the camera loses the marker (0.6 m), but above
+    # touchdown_height, so it can't count as down.
+    drone.stuck_at = 0.55
+    controller = land_mode(final_blind_limit=4.0, final_timeout=60.0)
+    states, outputs = fly(controller, drone, seconds=120.0)
+    assert State.FINAL in states
+    assert controller.state in (State.LAND, State.DONE)
+    assert 'unseen' in controller.reason
+    assert not any('disarm' in o.commands for o in outputs)
